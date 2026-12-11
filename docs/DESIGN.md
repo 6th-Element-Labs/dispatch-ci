@@ -1,6 +1,6 @@
 # Dispatch design guide
 
-Status: approved for release with the compact folder rail as default. This is the current presentation guide. Older feature specifications remain implementation history; this guide takes precedence for presentation decisions.
+Status: approved for release with the redesigned inbox as default. This is the current presentation guide. Older feature specifications remain implementation history; this guide takes precedence for presentation decisions.
 
 ## Purpose
 
@@ -8,9 +8,9 @@ Keep email visually primary while the user works with the real Codex harness bes
 
 ## Navigation
 
-The leading sidebar contains mailboxes only. It defaults to the compact icon-and-label rail. The adjacent toolbar menu selects Compact or Expanded; the sidebar button toggles visibility. Hidden state and the last visible style persist. Expanded mode renders compactly below 1000 pixels and returns to expanded when space is available. A toolbar button shows or hides it; the folder menu remains available when space is limited. Messages, reader and Codex remain independently adjustable, with at least one visible. Mailboxes do not compete with recovery, send history or download utilities for navigation space.
+The narrow app rail switches between Mail, EA and To-dos. The adjacent sidebar holds New Message, mailboxes, labels, smart folders and accounts. The toolbar toggles folders and filters mail by account. Codex opens on demand. On narrow desktop windows it borrows the folder column until closed. The mailbox menu and keyboard shortcuts retain access to pane controls.
 
-Compact message rows are the default. They retain sender, subject, time, account, unread state and attachment indicators. The density button restores avatars and previews. Grounded AI search excerpts remain visible in either density. Density and sidebar choices persist in this browser.
+Comfortable rows show sender initials, subject, time, account, a preview, unread state and attachment indicators. The density button switches to compact rows. Search excerpts remain visible in both modes. Sidebar and density choices persist locally.
 
 ## Appearance
 
@@ -18,20 +18,11 @@ Dispatch follows the macOS appearance by default. In Dispatch.app, View → Appe
 
 ## Reading and writing
 
-Use a clear 18px subject, 14px message content, 13px controls and 12px supporting information. Keep the title above actions. Reserve stronger colour for selection and intentional actions. The thread and composer are the only main content surfaces that need cards.
+Keep the grouped reader controls above the subject. Use one row of icon buttons with accessible names, tooltips and a More menu. Earlier messages expand in place. Message details include the full timestamp on hover.
 
-Replies keep the original thread above one rich editor. The thread and draft content
-scroll independently. Send, Attach, formatting, pop-out and Minimize stay in the
-draft's top toolbar; long messages and attachment lists never scroll those actions
-away. Formatting is disclosed with Aa, and Cc/Bcc appear when used. Quoted history
-is folded in the editor, remains in the outgoing message, and can be expanded and
-edited. There is no second rendered Preview. Minimize keeps an explicit Unsent
-draft and Resume draft control, preserves all edits, and gives the reader its space
-back. New messages use the same composer without an empty thread above them.
+Compose, Reply and Forward use one rich editor in the reading pane. Send, Attach, formatting, pop-out and Minimize stay in the top toolbar. Formatting is disclosed with Aa. Cc and Bcc appear when used. Quoted history stays folded, editable and part of the outgoing message. The account and save status stay at the bottom. Minimize restores the reader and keeps an explicit Unsent draft with a Resume control.
 
-Attachments stay grouped in their conversation. Existing file identities, native open behavior and all-thread attachment disclosure are preserved. Sent messages offer an inline Sent details disclosure that reads the actual mail-owned receipt or verifies the provider's sent record. Receipt details must never be inferred from a draft or fabricated by the UI.
-
-Recovery is a conditional notice near the message list. Restore remains a focused task. Send history and downloaded-mail settings open nonmodal panels from Mail activity so the reader remains usable. Close and Escape dismiss these panels and return focus to their entry point.
+The attachment count opens a list for the entire thread. Inline file cards retain native open and preview controls. Mail activity shows failed actions and download controls. Sent Items confirms delivery.
 
 ## Codex
 
@@ -60,9 +51,9 @@ Open `http://127.0.0.1:8414`. The development-only Vite proxy uses the installed
 
 Normal builds and automated tests keep the existing direct service addresses. Opening the local preview does not change the installed app.
 
-### Inbox layout trial
+### Inbox controls
 
-Use [the inbox trial](http://127.0.0.1:8414/?layout=inbox) to try the redesigned main window. The plain [local URL](http://127.0.0.1:8414/) opens the existing layout. Both use the running Dispatch services, including the work service on port 8413. Keep the installed app open. Mail actions in this browser affect the connected accounts.
+The main window and plain local URL open the new inbox. Use `/?layout=classic` in development to compare the previous interface. The work service uses port 8413.
 
 The top row filters by account. The sidebar button toggles folders. On narrow desktop windows Codex takes the folder column's space. Close Codex to restore the folders. The button beside the list title changes row density. Use **C** to compose when the browser reserves **⌘N**.
 
@@ -74,7 +65,7 @@ Mail links must never replace the workbench. A separate web window has permanent
 
 ## EA and To-dos rail extension
 
-The approved work wireframe extends the mail rail with EA and To-dos above Inbox.
+The app rail shows EA and To-dos below Mail.
 Both use the existing list, reading and Codex panes. Task details show quiet status,
 owner/date, source trail and direct actions; contact/topic chats remain scoped.
 Suggestions are separate from explicit commitments. Review progress stays within

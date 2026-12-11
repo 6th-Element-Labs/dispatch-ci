@@ -342,9 +342,8 @@ const elements = {
   setupConnector: app.querySelector<HTMLElement>('[data-setup-connector]')!,
   setupConnectorLabel: app.querySelector<HTMLElement>('[data-setup-connector-label]')!,
 }
-// Cc and Bcc stay folded behind their toggles until they hold an address or the user opens them.
-// Local trial. The packaged client keeps its existing layout until approved.
-const inbox = !inMessageWindow && new URLSearchParams(location.search).get('layout') === 'inbox'
+// Standalone messages and drafts keep their single-window layout.
+const inbox = !inMessageWindow && new URLSearchParams(location.search).get('layout') !== 'classic'
   ? installInbox(app, {
     theme,
     current: () => selected && selected.id === selectedConversationId && selection.ids.length <= 1 ? selected : undefined,
@@ -385,6 +384,7 @@ const inbox = !inMessageWindow && new URLSearchParams(location.search).get('layo
   })
   : undefined
 
+// Cc and Bcc stay folded until they hold an address or the user opens them.
 const copyRows = (['cc', 'bcc'] as const).map(kind => ({
   row: app.querySelector<HTMLElement>(`[data-copy-row="${kind}"]`)!,
   toggle: app.querySelector<HTMLButtonElement>(`[data-show-copy="${kind}"]`)!,
@@ -1341,11 +1341,19 @@ function renderThreadMessage(message: MessageProjection, expanded: boolean): HTM
 }
 
 async function openAttachment(message: MessageProjection, attachmentId: string, filename: string): Promise<void> {
-  selectedAttachmentContext = { accountId: message.accountId, threadId: message.threadId, messageId: message.id, attachmentId, filename }
+  const context = { accountId: message.accountId, threadId: message.threadId, messageId: message.id, attachmentId, filename }
+  selectedAttachmentContext = context
   try {
     await api.openAttachment(message.id, attachmentId, message.accountId, filename, offlineMode || selected?.availability?.mode === 'downloaded')
-    addAgentMessage('tool', `Opened ${filename}`)
-  } catch (error) { addAgentMessage('error', error instanceof Error ? error.message : String(error)) }
+    if (selectedAttachmentContext === context) addAgentMessage('tool', `Opened ${filename}`)
+  } catch (error) {
+    if (selectedAttachmentContext !== context) return
+    const detail = error instanceof Error ? error.message : String(error)
+    if (inbox && elements.agentPanel.hidden) {
+      elements.mailError.textContent = `Could not open ${filename}. ${describeRequestError(detail)}`
+      elements.mailError.hidden = false
+    } else addAgentMessage('error', detail)
+  }
 }
 
 async function selectConversation(id: string, options: { revealOnMobile?: boolean; startReadDwell?: boolean; refresh?: boolean } = {}): Promise<void> {

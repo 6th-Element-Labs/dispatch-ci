@@ -77,7 +77,9 @@ export function installInbox(root: HTMLElement, actions: Actions) {
   const click = (selector: string) => () => root.querySelector<HTMLElement>(selector)?.click()
   const rail = get('.dispatch-rail')
   const head = get('[data-toolbar-messages]')
-  head.insertAdjacentHTML('afterbegin', '<span class="inbox-lights" aria-hidden="true"><i></i><i></i><i></i></span>')
+  if (!document.documentElement.classList.contains('dispatch-native')) {
+    head.insertAdjacentHTML('afterbegin', '<span class="inbox-lights" aria-hidden="true"><i></i><i></i><i></i></span>')
+  }
   const brand = Object.assign(document.createElement('strong'), { textContent: 'Dispatch' })
   get('[data-mailboxes-toggle]').after(brand)
   const newMail = makeButton('New message', 'edit', click('[data-compose]'))

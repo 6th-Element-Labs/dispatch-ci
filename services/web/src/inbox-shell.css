@@ -1,4 +1,4 @@
-/* Keep the trial scoped to the inbox window and use the existing theme controller. */
+/* Keep inbox styles scoped to the main window. */
 html.dispatch-inbox {
   --ink:light-dark(#1b1c21,#f1f1f3); --mid:light-dark(#5c606a,#bdc1cc); --dim:light-dark(#737782,#a5a6b1);
   --line:light-dark(#e1e2e7,#42434b); --hair:light-dark(#ededef,#35363e);
@@ -132,6 +132,8 @@ html.dispatch-inbox {
 }
 
 @media screen {
+/* The Mac title bar overlays the webview. Leave room for its real controls. */
+.dispatch-native.dispatch-inbox #app .dispatch-toolbar-messages { padding-left:84px; }
 .dispatch-inbox #app {
   & .dispatch-message .avatar-status { position:absolute; border-radius:50%; border:0; }
   & .inbox-star { font-style:normal; font-size:14px; color:#f4a024; line-height:1; }
