@@ -10,6 +10,7 @@ import '@tabler/icons-webfont/dist/tabler-icons.min.css'
 import './styles.css'
 import './apple-ui.css'
 import './dark.css'
+import { installInbox } from './inbox-layout.js'
 import { THEME_PREFERENCES, createThemeController, type ThemePreference } from './theme.js'
 import { api } from './api.js'
 import { renderChatMarkdown } from './chat-renderer.js'
@@ -341,7 +342,49 @@ const elements = {
   setupConnector: app.querySelector<HTMLElement>('[data-setup-connector]')!,
   setupConnectorLabel: app.querySelector<HTMLElement>('[data-setup-connector-label]')!,
 }
-// Cc and Bcc stay folded behind their toggles until they hold an address or the user opens them.
+// Standalone messages and drafts keep their single-window layout.
+const inbox = !inMessageWindow && new URLSearchParams(location.search).get('layout') !== 'classic'
+  ? installInbox(app, {
+    theme,
+    current: () => selected && selected.id === selectedConversationId && selection.ids.length <= 1 ? selected : undefined,
+    selectFilter: filter => {
+      leaveWork()
+      panels.messages = true
+      panels.reader = true
+      renderPanels()
+      clearSearchView()
+      inbox!.filter = filter === inbox!.filter ? '' : filter
+      renderMailbox()
+      void loadConversations()
+    },
+    changeTags: () => {
+      if (inbox?.filter && selected && !inbox.matches(selected) && !activeDraft) void loadConversations()
+      else renderList()
+    },
+    toggleCodex: () => {
+      if (usesMobilePanels()) { mobilePanel = selected || activeDraft || workPage?.active ? 'reader' : 'messages'; renderPanels() }
+      else {
+        if (!panels.reader && !panels.messages) panels.messages = true
+        panels.agent = false
+        renderPanels()
+      }
+    },
+    submit: suggest => {
+      askCodex()
+      if (!selected || selected.id !== selectedConversationId || activeDraft || selection.ids.length > 1 ||
+        bindingCacheKey(desiredCodexKey) !== bindingCacheKey(conversationBindingKey(selected))) return
+      if (suggest) {
+        if (activeTurnId || elements.prompt.value.trim()) return
+        elements.prompt.value = 'Suggest two short replies to the latest email in this conversation. Show them here in chat only. Do not create a draft or send anything.'
+        renderAgentComposer()
+      }
+      if (!activeTurnId && threadId && codexContextReady) void sendPrompt()
+    },
+    error: message => { elements.mailError.hidden = false; elements.mailError.textContent = message },
+  })
+  : undefined
+
+// Cc and Bcc stay folded until they hold an address or the user opens them.
 const copyRows = (['cc', 'bcc'] as const).map(kind => ({
   row: app.querySelector<HTMLElement>(`[data-copy-row="${kind}"]`)!,
   toggle: app.querySelector<HTMLButtonElement>(`[data-show-copy="${kind}"]`)!,
@@ -360,6 +403,7 @@ const promptSubmissions = new Set<string>()
 const interruptRequests = new Map<string, { turnId: string; error?: string }>()
 
 function renderAgentComposer(): void {
+  inbox?.syncPrompt()
   const request = threadId ? interruptRequests.get(threadId) : undefined
   const stopping = request?.turnId === activeTurnId && request !== undefined && !request.error
   const stopError = request?.turnId === activeTurnId ? request?.error : undefined
@@ -633,6 +677,7 @@ function selectCodexContext(key: CodexPaneKey): void {
   sourceHistoryMode=false
   pendingCodexPrompts.set(bindingCacheKey(desiredCodexKey), elements.prompt.value)
   desiredCodexKey = key
+  if (inbox) app.dataset.quickScope = key.kind
   elements.prompt.placeholder = key.kind === 'contact' ? 'Ask Codex about this contact…' : key.kind === 'topic' ? 'Ask Codex about this topic…' : key.kind === 'conversation' ? 'Ask Codex about this email…' : 'Ask Codex…'
   app.querySelector<HTMLElement>('[data-codex-context]')!.textContent = key.kind === 'conversation' ? '· This email' : key.kind === 'draft' ? '· This draft' : key.kind === 'contact' ? '· This contact' : key.kind === 'topic' ? '· This topic' : '· General'
   bindingSequence += 1
@@ -720,10 +765,13 @@ interface PanelState {
   agentWidth: number
 }
 
+const panelsKey = inbox ? 'dispatch.inbox.panels.v1' : 'dispatch.panels.v1'
+const densityKey = inbox ? 'dispatch.inbox.density' : 'dispatch.ui.density'
+const sidebarKey = inbox ? 'dispatch.inbox.sidebar' : 'dispatch.ui.sidebar'
 function loadPanelState(): PanelState {
-  const defaults: PanelState = { messages: true, reader: true, agent: true, messagesWidth: 290, agentWidth: 340 }
+  const defaults: PanelState = { messages: true, reader: true, agent: !inbox, messagesWidth: inbox ? Math.max(250, Math.min(324, Math.round(innerWidth * 0.267))) : 290, agentWidth: inbox ? Math.max(280, Math.min(336, Math.round(innerWidth * 0.26))) : 340 }
   try {
-    const saved = JSON.parse(localStorage.getItem('dispatch.panels.v1') ?? '{}') as Partial<PanelState>
+    const saved = JSON.parse(localStorage.getItem(panelsKey) ?? '{}') as Partial<PanelState>
     return {
       messages: saved.messages ?? defaults.messages,
       reader: saved.reader ?? defaults.reader,
@@ -738,10 +786,10 @@ function loadPanelState(): PanelState {
 
 const panels = loadPanelState()
 type SidebarStyle = 'compact' | 'expanded'
-const savedSidebar = localStorage.getItem('dispatch.ui.sidebar')
+const savedSidebar = localStorage.getItem(sidebarKey)
 let mailboxesVisible = savedSidebar !== 'hidden'
 let sidebarStyle: SidebarStyle = (savedSidebar === 'expanded' || (savedSidebar === 'hidden' && localStorage.getItem('dispatch.ui.sidebar.last-visible') === 'expanded')) ? 'expanded' : 'compact'
-let compactMessages = localStorage.getItem('dispatch.ui.density') !== 'comfortable'
+let compactMessages = (localStorage.getItem(densityKey) ?? (inbox ? 'comfortable' : 'compact')) !== 'comfortable'
 if (inMessageWindow) { panels.messages = false; panels.agent = false; mailboxesVisible = false; mobilePanel = 'reader'; mobileReturnPanel = 'reader' }
 document.documentElement.classList.toggle('dispatch-compact', compactMessages)
 
@@ -750,7 +798,10 @@ function usesMobilePanels(): boolean {
 }
 
 function renderPanels(): void {
-  const showMailboxes = mailboxesVisible && !usesMobilePanels()
+  const foldFolders = Boolean(inbox && panels.agent && panels.messages && panels.reader && innerWidth < 1200)
+  const showMailboxes = mailboxesVisible && !usesMobilePanels() && !foldFolders
+  inbox?.panels(showMailboxes)
+  app.classList.toggle('inbox-agent-visible', Boolean(inbox && (usesMobilePanels() ? mobilePanel === 'agent' : panels.agent)))
   const displayedSidebarStyle = window.innerWidth < 1000 ? 'compact' : sidebarStyle
   app.querySelector<HTMLElement>('.dispatch-rail')!.hidden = !showMailboxes
   app.querySelector<HTMLElement>('.dispatch-rail')!.dataset.style = displayedSidebarStyle
@@ -785,7 +836,12 @@ function renderPanels(): void {
 
   let messagesWidth = panels.messagesWidth
   let agentWidth = panels.agentWidth
-  const railWidth = mailboxesVisible ? (displayedSidebarStyle === 'compact' ? 64 : 140) : 0
+  const railWidth = inbox ? (showMailboxes ? 237 : 66) : mailboxesVisible ? (displayedSidebarStyle === 'compact' ? 64 : 140) : 0
+  if (inbox) {
+    const space = elements.workspace.clientWidth - railWidth - 14
+    messagesWidth = Math.min(messagesWidth, space - (panels.reader ? 315 : 280))
+    agentWidth = Math.min(agentWidth, space - 315)
+  }
   const minimumReaderWidth = Math.max(220, Math.min(window.innerWidth <= 1100 ? 320 : 360, elements.workspace.clientWidth - railWidth - 518))
   if (panels.messages && panels.reader && panels.agent) {
     const sideWidth = Math.max(500, elements.workspace.clientWidth - railWidth - 18 - minimumReaderWidth)
@@ -796,11 +852,11 @@ function renderPanels(): void {
       if (messagesWidth + agentWidth > sideWidth) messagesWidth = Math.max(220, sideWidth - agentWidth)
     }
   }
-  const columns: string[] = railWidth ? [`${railWidth}px`] : []
+  const columns: string[] = inbox ? (showMailboxes ? ['60px', '177px'] : ['66px']) : railWidth ? [`${railWidth}px`] : []
   if (panels.messages) columns.push(visible.length === 1 ? 'minmax(0, 1fr)' : `${messagesWidth}px`)
-  if (!elements.messagesDivider.hidden) columns.push('9px')
-  if (panels.reader) columns.push(`minmax(${minimumReaderWidth}px, 1fr)`)
-  if (!elements.agentDivider.hidden) columns.push('9px')
+  if (!elements.messagesDivider.hidden) columns.push(inbox ? '6px' : '9px')
+  if (panels.reader) columns.push(inbox ? 'minmax(0, 1fr)' : `minmax(${minimumReaderWidth}px, 1fr)`)
+  if (!elements.agentDivider.hidden) columns.push(inbox ? '6px' : '9px')
   if (panels.agent) columns.push(!panels.reader ? 'minmax(0, 1fr)' : `${agentWidth}px`)
   elements.workspace.style.gridTemplateColumns = columns.join(' ')
   const messagesCluster = panels.messages && visible.length > 1
@@ -816,7 +872,7 @@ function renderPanels(): void {
     button.setAttribute('aria-pressed', String(panels[name]))
     button.classList.toggle('active', panels[name])
   })
-  if (!inMessageWindow) localStorage.setItem('dispatch.panels.v1', JSON.stringify(panels))
+  if (!inMessageWindow) localStorage.setItem(panelsKey, JSON.stringify(panels))
 }
 
 /** Dragging a divider this far past its panel's minimum width closes the panel instead of pinning it. */
@@ -877,10 +933,11 @@ const mailboxLabels: Record<GmailMailbox, string> = { inbox: 'Inbox', sent: 'Sen
 function renderMailbox(): void {
   elements.mailboxTitle.textContent = workPage?.active ? (workPage.mode === 'ea' ? 'EA' : 'To-dos') : mailboxLabels[mailbox]
   app.querySelectorAll<HTMLButtonElement>('[data-mailbox]').forEach((button) => {
-    const active = !workPage?.active && button.dataset.mailbox === mailbox
+    const active = !inbox?.filter && !workPage?.active && button.dataset.mailbox === mailbox
     button.classList.toggle('active', active)
     button.setAttribute('aria-current', active ? 'page' : 'false')
   })
+  if (!workPage?.active) inbox?.heading(mailboxLabels[mailbox], selectedAccountId, Boolean(searchView || searchQuery))
   elements.archive.hidden = mailbox !== 'inbox'
   elements.spam.hidden = mailbox === 'spam' || mailbox === 'trash'
   elements.trash.hidden = mailbox === 'trash'
@@ -928,9 +985,10 @@ elements.list.addEventListener('click', event => {
 }, true)
 
 function renderListRows(emptyMessage: string): void {
+  inbox?.paintTags(selected && selected.id === selectedConversationId && selection.ids.length <= 1 ? selected : undefined)
   elements.list.innerHTML = ''
   let localDrafts: RecoveryDraft[] = []
-  if (mailbox === 'drafts' && !searchView) {
+  if (mailbox === 'drafts' && !searchView && !inbox?.filter) {
     try {
       localDrafts = recovery.list()
       for (const record of localDrafts) {
@@ -967,16 +1025,16 @@ function renderListRows(emptyMessage: string): void {
       }
     } catch (error) { const notice = document.createElement('p'); notice.textContent = `Local drafts could not be read: ${String(error)}`; elements.list.append(notice) }
   }
-  const listed = (searchView ? searchView.results.map(result => result.conversation) : conversations.filter(c => !localDrafts.some(record => record.accountId === c.accountId && record.gmailThreadId === c.threadId))).filter(c => !pendingMailboxRemovals.has(`${mailbox}:${c.id}`))
+  const listed = listedConversations().filter(c => searchView || !localDrafts.some(record => record.accountId === c.accountId && record.gmailThreadId === c.threadId))
   renderSearchStatus()
   if (searchView) emptyMessage = searchView.phase === 'pending' ? 'Searching with Codex…' : searchView.phase === 'failed' ? searchView.error || 'Search failed.' : 'No matching conversations.'
   if (listed.length === 0) {
     if (elements.list.childElementCount) return
     const empty = document.createElement('div')
     empty.className = 'empty text-secondary p-4 dispatch-message-list-empty'
-    empty.textContent = emptyMessage
+    empty.textContent = inbox?.filter && !searchView ? 'No matching conversations in this mailbox.' : emptyMessage
     elements.list.append(empty)
-    return
+    if (!inbox?.filter || !nextConversationCursor) return
   }
   for (const conversation of listed) {
     const button = document.createElement('button')
@@ -1032,7 +1090,8 @@ function renderListRows(emptyMessage: string): void {
       reason.textContent = match.hits[0].reason
       content.append(reason)
     }
-    if (conversation.accountLabel && accounts.length > 1) content.append(account)
+    inbox?.decorateRow(conversation, avatar, account, top, time)
+    if ((conversation.accountLabel && (accounts.length > 1 || inbox)) || (inbox && conversation.messageCount > 1)) content.append(account)
     button.append(avatar, content)
     button.addEventListener('click', (event) => { void handleRowClick(conversation.id, event) })
     button.addEventListener('dblclick', (event) => { if (!event.shiftKey && !event.metaKey && !event.ctrlKey) void openInMessageWindow(conversation.id) })
@@ -1047,7 +1106,7 @@ function renderListRows(emptyMessage: string): void {
     const more = document.createElement('button')
     more.type = 'button'
     more.className = 'btn btn-outline-secondary m-3 dispatch-load-more'
-    more.textContent = loadingMoreConversations ? 'Loading more…' : `Load more · ${Math.max(0, conversationTotal - listed.length)} remaining`
+    more.textContent = loadingMoreConversations ? 'Loading more…' : inbox?.filter ? 'Find more in this mailbox' : `Load more · ${Math.max(0, conversationTotal - conversations.length)} remaining`
     more.disabled = loadingMoreConversations
     more.addEventListener('click', () => { void loadMoreConversations() })
     elements.list.append(more)
@@ -1056,13 +1115,21 @@ function renderListRows(emptyMessage: string): void {
 
 async function loadMoreConversations(): Promise<void> {
   if (!nextConversationCursor || loadingMoreConversations) return
+  const sequence = conversationLoadSequence
   loadingMoreConversations = true
   renderList()
   try {
-    const result = await api.listConversations(mailState, selectedAccountId, nextConversationCursor, searchQuery, mailbox, offlineMode)
-    conversations = applyAcceptedReadState([...new Map([...conversations, ...result.conversations].map((conversation) => [conversation.id, conversation])).values()])
-    nextConversationCursor = result.nextCursor ?? null
-    conversationTotal = result.total ?? conversations.length
+    const initial = inbox?.filter ? listedConversations().length : 0
+    const seen = new Set<string>()
+    do {
+      const cursor: string = nextConversationCursor
+      seen.add(cursor)
+      const result = await api.listConversations(mailState, selectedAccountId, cursor, searchQuery, mailbox, offlineMode)
+      if (sequence !== conversationLoadSequence) return
+      conversations = applyAcceptedReadState([...new Map([...conversations, ...result.conversations].map(c => [c.id, c])).values()])
+      nextConversationCursor = result.nextCursor ?? null
+      conversationTotal = result.total ?? conversations.length
+    } while (inbox?.filter && nextConversationCursor && !seen.has(nextConversationCursor) && initial === listedConversations().length)
   } catch (error) {
     elements.mailError.hidden = false
     elements.mailError.textContent = error instanceof Error ? error.message : String(error)
@@ -1143,6 +1210,7 @@ function renderThreadMessage(message: MessageProjection, expanded: boolean): HTM
   const time = document.createElement('time')
   time.dateTime = message.receivedAt
   time.textContent = expanded ? message.receivedFullLabel : message.receivedLabel
+  inbox?.sender(message, avatar, identity, time, selected?.accountId)
   header.append(avatar, identity, time)
   if (message.attachments.length) header.append(attachmentIndicator(message.attachments.length))
   article.append(header)
@@ -1205,6 +1273,7 @@ function renderThreadMessage(message: MessageProjection, expanded: boolean): HTM
       attachmentName.textContent = attachment.name
       const size = document.createElement('small')
       size.textContent = attachment.sizeLabel
+      if (inbox) badge.dataset.format = badge.textContent
       item.append(badge, attachmentName, size)
       item.addEventListener('click', () => { void openAttachment(message, attachment.id, attachment.name) })
       attachmentList.append(item)
@@ -1216,9 +1285,12 @@ function renderThreadMessage(message: MessageProjection, expanded: boolean): HTM
         image.src = fileUrl
         image.alt = attachment.name
         image.loading = 'lazy'
-        image.addEventListener('click', () => { void openAttachment(message, attachment.id, attachment.name) })
-        figure.append(image)
-        previews.append(figure)
+        if (!inbox) image.addEventListener('click', () => { void openAttachment(message, attachment.id, attachment.name) })
+        if (inbox) badge.replaceWith(image)
+        else {
+          figure.append(image)
+          previews.append(figure)
+        }
       } else if (attachment.mediaType === 'application/pdf') {
         const toggle = document.createElement('button')
         toggle.type = 'button'
@@ -1231,7 +1303,8 @@ function renderThreadMessage(message: MessageProjection, expanded: boolean): HTM
           if (frame) {
             frame.remove()
             frame = undefined
-            toggle.textContent = 'Preview'
+            if (inbox) toggle.innerHTML = '<i class="ti ti-eye"></i>'
+            else toggle.textContent = 'Preview'
             toggle.setAttribute('aria-expanded', 'false')
             return
           }
@@ -1240,10 +1313,25 @@ function renderThreadMessage(message: MessageProjection, expanded: boolean): HTM
           frame.src = fileUrl
           frame.title = attachment.name
           previews.append(frame)
-          toggle.textContent = 'Hide preview'
+          if (inbox) toggle.innerHTML = '<i class="ti ti-eye-off"></i>'
+          else toggle.textContent = 'Hide preview'
           toggle.setAttribute('aria-expanded', 'true')
         })
         attachmentList.append(toggle)
+      }
+    }
+    if (inbox) {
+      for (const file of attachmentList.querySelectorAll<HTMLElement>('.dispatch-thread-attachment')) {
+        const tile = document.createElement('div')
+        tile.className = 'inbox-file'
+        const preview = file.nextElementSibling
+        file.before(tile)
+        tile.append(file)
+        if (preview?.classList.contains('dispatch-attachment-preview-toggle')) {
+          preview.innerHTML = '<i class="ti ti-eye"></i>'
+          preview.setAttribute('title', preview.getAttribute('aria-label')!)
+          tile.append(preview)
+        }
       }
     }
     article.append(attachmentList)
@@ -1253,11 +1341,19 @@ function renderThreadMessage(message: MessageProjection, expanded: boolean): HTM
 }
 
 async function openAttachment(message: MessageProjection, attachmentId: string, filename: string): Promise<void> {
-  selectedAttachmentContext = { accountId: message.accountId, threadId: message.threadId, messageId: message.id, attachmentId, filename }
+  const context = { accountId: message.accountId, threadId: message.threadId, messageId: message.id, attachmentId, filename }
+  selectedAttachmentContext = context
   try {
     await api.openAttachment(message.id, attachmentId, message.accountId, filename, offlineMode || selected?.availability?.mode === 'downloaded')
-    addAgentMessage('tool', `Opened ${filename}`)
-  } catch (error) { addAgentMessage('error', error instanceof Error ? error.message : String(error)) }
+    if (selectedAttachmentContext === context) addAgentMessage('tool', `Opened ${filename}`)
+  } catch (error) {
+    if (selectedAttachmentContext !== context) return
+    const detail = error instanceof Error ? error.message : String(error)
+    if (inbox && elements.agentPanel.hidden) {
+      elements.mailError.textContent = `Could not open ${filename}. ${describeRequestError(detail)}`
+      elements.mailError.hidden = false
+    } else addAgentMessage('error', detail)
+  }
 }
 
 async function selectConversation(id: string, options: { revealOnMobile?: boolean; startReadDwell?: boolean; refresh?: boolean } = {}): Promise<void> {
@@ -1290,6 +1386,10 @@ async function selectConversation(id: string, options: { revealOnMobile?: boolea
     codexContextReady = false
   }
   if (sequence !== selectionSequence) return
+  if (inbox && !panels.reader && options.revealOnMobile && !usesMobilePanels()) {
+    panels.reader = true
+    renderPanels()
+  }
   if (options.revealOnMobile && usesMobilePanels()) {
     mobilePanel = 'reader'
     mobileReturnPanel = 'reader'
@@ -1405,6 +1505,7 @@ async function selectConversation(id: string, options: { revealOnMobile?: boolea
     renderThreadCompleteness(conversation)
     const newestFirst = [...conversation.messages].sort((left, right) => Date.parse(right.receivedAt) - Date.parse(left.receivedAt))
     elements.body.replaceChildren(...newestFirst.map((message, index) => renderThreadMessage(message, index === 0 || Boolean(matchResult?.hits.some(hit => hit.messageId === message.id)))))
+    inbox?.history(elements.body, Boolean(matchResult))
     const attachmentCount = newestFirst.reduce((count, message) => count + message.attachments.length, 0)
     threadAttachmentCounts.set(`${mailbox}:${id}`, attachmentCount)
     renderList()
@@ -1414,6 +1515,12 @@ async function selectConversation(id: string, options: { revealOnMobile?: boolea
       }, (message) => {
         const article = [...elements.body.querySelectorAll<HTMLElement>('[data-message-id]')].find((item) => item.dataset.messageId === message.id)
         if (!article) return
+        if (inbox && !article.classList.contains('dispatch-thread-collapsed')) {
+          article.scrollIntoView({ block: 'start' })
+          return
+        }
+        const history = article.closest('details')
+        if (history) history.open = true
         const expanded = renderThreadMessage(message, true)
         article.replaceWith(expanded)
         expanded.tabIndex = -1
@@ -1437,7 +1544,9 @@ async function selectConversation(id: string, options: { revealOnMobile?: boolea
         renderDisclosure()
       }
       toggle.hidden = false
-      elements.body.prepend(files)
+      const first = elements.body.querySelector<HTMLElement>('.dispatch-thread-message')
+      if (inbox && first) inbox.attachments(first, files, toggle)
+      else elements.body.prepend(files)
       renderDisclosure()
     }
     // Replacing a thread must not retain the previous thread's scroll offset.
@@ -2314,6 +2423,7 @@ function replyQuoteMarkdown(message: MessageProjection): string {
 }
 
 function setDraftCollapsed(collapsed: boolean): void {
+  inbox?.configureDraft(collapsed)
   app.querySelector<HTMLElement>('[data-draft-content]')!.hidden = collapsed
   elements.reader.classList.toggle('dispatch-draft-collapsed', collapsed)
   const button = app.querySelector<HTMLButtonElement>('[data-collapse-draft]')!
@@ -2567,6 +2677,11 @@ async function openForward(): Promise<void> {
 
 function openCompose(existingKey?: string): Promise<boolean> | undefined {
   leaveWork()
+  if (inbox && activeDraft && draftDirty) {
+    if (!checkpointDraft()) return
+    scheduleDraftSync(0)
+  }
+  if (inbox && !panels.reader) { panels.reader = true; renderPanels() }
   const accountId = selectedAccountId ?? selected?.accountId ?? accounts[0]?.id
   if (!accountId) {
     addAgentMessage('error', 'Connect a Gmail account before composing mail.')
@@ -2722,6 +2837,7 @@ function refreshSendActivity(): Promise<void> {
       const line = document.createElement('p')
       line.className = 'small mt-2 mb-0'
       line.textContent = ['preparing', 'sending'].includes(send.status) ? 'Sending reply…' : send.error || 'Could not send reply.'
+      if (inbox && send.requestedAt) line.prepend(new Date(send.requestedAt).toLocaleString() + ' · ')
       if (['failed', 'unknown'].includes(send.status)) {
         const open = document.createElement('button'); open.type = 'button'; open.className = 'btn btn-sm btn-link'; open.textContent = send.status === 'unknown' ? 'Check Sent' : 'Open reply'
         open.onclick = () => { void (async () => {
@@ -2744,6 +2860,14 @@ function refreshSendActivity(): Promise<void> {
     if (!pendingDraftSends.size) {
       status.hidden = !sends.length
       status.textContent = sends.some(send => ['preparing', 'sending'].includes(send.status)) ? ' · Sending…' : sends.length ? ' · Send failed' : ''
+      if (inbox && sends.length && sends.every(send => send.status === 'failed')) {
+        const latest = Math.max(...sends.map(send => Date.parse(send.requestedAt)))
+        if (Number.isFinite(latest)) {
+          const date = new Date(latest).toLocaleDateString('en', { month: 'short', day: 'numeric' })
+          status.textContent = `${sends.length} failed · ${date}`
+          status.title = 'Last failed send on ' + date + '. Open Mail activity for details.'
+        }
+      }
     }
   }).catch(error => console.error('Send activity could not be read:', error)).finally(() => { sendActivityFlight = undefined })
   return sendActivityFlight
@@ -2796,6 +2920,10 @@ function sendDraft(): void {
       }
       if (receipt.status !== 'accepted' && receipt.status !== 'verified') throw new Error(receipt.error || 'Send was not confirmed. Check Sent before trying again.')
       if (await closeCompletedDraftWindow('Sent')) return
+      if (inbox && (activeDraft || selected?.id !== conversation?.id)) {
+        void loadConversations(true)
+        return
+      }
       void loadConversations()
       if (selected && conversation && selected.id === conversation.id) void selectConversation(selected.id, { refresh: true })
     } catch (error) {
@@ -2882,7 +3010,9 @@ async function attachDraftFiles(): Promise<void> {
 }
 
 function listedConversations(): ConversationSummary[] {
-  return (searchView ? searchView.results.map((result) => result.conversation) : conversations).filter((conversation) => !pendingMailboxRemovals.has(`${mailbox}:${conversation.id}`))
+  return (searchView ? searchView.results.map((result) => result.conversation) : conversations).filter(conversation =>
+    !pendingMailboxRemovals.has(`${mailbox}:${conversation.id}`) &&
+    (searchView || !inbox?.filter || inbox.matches(conversation, threadAttachmentCounts.get(`${mailbox}:${conversation.id}`))))
 }
 
 function listedIds(): string[] {
@@ -3902,6 +4032,9 @@ async function stopCodexTurn(): Promise<void> {
 }
 
 function renderSearchStatus(): void {
+  if (inbox && !workPage?.active) {
+    inbox.heading(mailboxLabels[mailbox], selectedAccountId, Boolean(searchView || searchQuery))
+  }
   elements.searchStatus.hidden = !searchView
   elements.searchSummary.textContent = !searchView ? '' : searchView.phase === 'pending' ? 'Searching with Codex…' : searchView.phase === 'failed' ? 'Search needs attention' : `${searchView.results.length} matching ${searchView.results.length === 1 ? 'thread' : 'threads'} · Codex search`
 }
@@ -4015,6 +4148,11 @@ async function refreshMessageWindowConversation(target: MessageWindowTarget): Pr
 async function loadConversations(preserveSelection = false): Promise<void> {
   if (messageWindow) { await refreshMessageWindowConversation(messageWindow); return }
   if (searchView) { renderList(); return }
+  if (inbox && !preserveSelection && activeDraft) {
+    if (draftDirty && !checkpointDraft()) return
+    if (draftDirty) scheduleDraftSync(0)
+    hideDraftEditor()
+  }
   const loadSequence = ++conversationLoadSequence
   const cacheKey = `${offlineMode ? 'offline:' : ''}dispatch.conversations.v1:${selectedAccountId ?? 'all'}:${mailbox}:${mailState}:${searchQuery}`
   let usedCache = false
@@ -4074,7 +4212,8 @@ async function loadConversations(preserveSelection = false): Promise<void> {
     button.classList.toggle('active', active)
   })
   renderList(usedCache ? defaultEmptyListMessage() : 'Loading messages…')
-  if (usedCache && conversations[0] && !preserveSelection) void selectConversation(conversations[0].id)
+  const cachedFirst = usedCache && !preserveSelection ? (inbox?.filter ? listedConversations()[0] : conversations[0]) : undefined
+  if (cachedFirst) void selectConversation(cachedFirst.id)
   const selectionAtRequest = selectionSequence
   try {
     const result = await api.listConversations(mailState, selectedAccountId, undefined, searchQuery, mailbox, offlineMode)
@@ -4093,6 +4232,19 @@ async function loadConversations(preserveSelection = false): Promise<void> {
     nextConversationCursor = result.nextCursor ?? null
     conversationTotal = result.total ?? conversations.length
     localStorage.setItem(cacheKey, JSON.stringify({ savedAt: result.sync?.completedAt ? Date.parse(result.sync.completedAt) : Date.now(), conversations, nextCursor: nextConversationCursor, total: conversationTotal }))
+    // Local filters operate on the mailbox index, never on message bodies.
+    if (inbox?.filter) {
+      // Do not block the first matching rows on requests for the remaining pages.
+      const seen = new Set<string>()
+      while (nextConversationCursor && !seen.has(nextConversationCursor) && listedConversations().length === 0) {
+        const cursor: string = nextConversationCursor
+        seen.add(cursor)
+        const page = await api.listConversations(mailState, selectedAccountId, cursor, searchQuery, mailbox, offlineMode)
+        if (loadSequence !== conversationLoadSequence) return
+        conversations = [...new Map([...conversations, ...applyAcceptedReadState(page.conversations)].map(c => [c.id, c])).values()]
+        nextConversationCursor = page.nextCursor ?? null
+      }
+    }
     const refreshedLabel = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date())
     elements.mailSource.textContent = result.source === 'demo'
       ? 'Demo mail'
@@ -4102,20 +4254,21 @@ async function loadConversations(preserveSelection = false): Promise<void> {
         : `${!selectedAccountId && accounts.length > 1 ? 'Unified Gmail' : 'Gmail connected'} · ${refreshedLabel}`
     if (result.sync && result.coverage !== 'downloaded') elements.mailSource.textContent = result.sync.state === 'ready' ? `Gmail synced · ${syncTime(result.sync.completedAt)}` : result.sync.state === 'failed' ? waitingForGmailLabel(result.sync.error) : 'Syncing Gmail'
     renderList()
-    const currentSummary = conversations.find(conversation => conversation.id === selectedConversationId)
+    const visibleRows = inbox?.filter ? listedConversations() : conversations
+    const currentSummary = visibleRows.find(conversation => conversation.id === selectedConversationId)
     if (!activeDraft && !offlineMode && currentSummary && selectedSummary && (readerNeedsRetry || currentSummary.latestMessageId !== selectedSummary.latestMessageId)) {
       dropConversationCache(currentSummary.id)
       await selectConversation(currentSummary.id, { refresh: true })
       return
     }
-    if (mailbox === 'drafts' && !activeDraft && selectedConversationId && !conversations.some(item => item.id === selectedConversationId)) {
+    if (mailbox === 'drafts' && !activeDraft && selectedConversationId && !visibleRows.some(item => item.id === selectedConversationId)) {
       selected = undefined; selectedSummary = undefined; selectedConversationId = undefined
-      if (conversations[0]) { await selectConversation(conversations[0].id); return }
+      if (visibleRows[0]) { await selectConversation(visibleRows[0].id); return }
       elements.reader.hidden = true; elements.readerEmpty.hidden = false; elements.readerEmpty.textContent = 'No drafts'
     }
-    if (conversations[0]) {
-      const selectedStillListed = Boolean(selectedConversationId && conversations.some((conversation) => conversation.id === selectedConversationId))
-      if (!preserveSelection && !selectedStillListed && selectionSequence === selectionAtRequest) await selectConversation(conversations[0].id)
+    if (visibleRows[0]) {
+      const selectedStillListed = Boolean(selectedConversationId && visibleRows.some((conversation) => conversation.id === selectedConversationId))
+      if (!preserveSelection && !selectedStillListed && selectionSequence === selectionAtRequest) await selectConversation(visibleRows[0].id)
     } else if (!preserveSelection && selectionSequence === selectionAtRequest) {
       selected = undefined
       selectedConversationId = undefined
@@ -4195,17 +4348,27 @@ function renderMailboxCounts(counts: MailboxCounts): void {
 
 async function refreshMailboxCounts(): Promise<void> {
   if (offlineMode || mailboxCountsFlight) return
+  const scope = selectedAccountId
   mailboxCountsFlight = (async () => {
     try {
       const nativeBadge = Boolean((window as { __TAURI__?: { window?: unknown } }).__TAURI__?.window)
       const [counts, allCounts] = await Promise.all([
         api.mailboxCounts(selectedAccountId),
-        selectedAccountId && nativeBadge ? api.mailboxCounts() : Promise.resolve(undefined),
+        selectedAccountId && (nativeBadge || inbox) ? api.mailboxCounts() : Promise.resolve(undefined),
       ])
+      if (scope !== selectedAccountId) return
       renderMailboxCounts(counts)
+      if (inbox) {
+        inbox.count('', (allCounts ?? counts).inbox)
+        if (scope) inbox.count(scope, counts.inbox)
+        await Promise.allSettled(accounts.filter(a => a.id !== scope).map(async a => inbox.count(a.id, (await api.mailboxCounts(a.id)).inbox)))
+      }
       setDockUnreadBadge((allCounts ?? counts).inbox)
     } catch { /* the badges keep their last value until the next poll */ }
-  })().finally(() => { mailboxCountsFlight = undefined })
+  })().finally(() => {
+    mailboxCountsFlight = undefined
+    if (scope !== selectedAccountId) void refreshMailboxCounts()
+  })
   await mailboxCountsFlight
 }
 
@@ -4332,6 +4495,8 @@ function scheduleMailReconnect(delayMs = 1_500): void {
 async function connectMail(): Promise<void> {
   try {
     accounts = await api.listAccounts(offlineMode)
+    inbox?.setAccounts(accounts)
+    if (inbox) renderMailbox()
     if (accounts.length > 0) {
       const all = document.createElement('option')
       all.value = ''
@@ -4394,7 +4559,7 @@ function setDownloadedMode(value: boolean): void {
 }
 function persistSidebar(): void {
   if (inMessageWindow) return
-  localStorage.setItem('dispatch.ui.sidebar', mailboxesVisible ? sidebarStyle : 'hidden')
+  localStorage.setItem(sidebarKey, mailboxesVisible ? sidebarStyle : 'hidden')
   localStorage.setItem('dispatch.ui.sidebar.last-visible', sidebarStyle)
 }
 function setSidebarMenu(open: boolean): void {
@@ -4475,8 +4640,20 @@ app.querySelector('[data-sidebar-menu]')?.addEventListener('keydown', event => {
   buttons[key === 'Home' ? 0 : key === 'End' ? buttons.length - 1 : (current + (key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus()
 })
 app.querySelector('[data-mailboxes-toggle]')?.addEventListener('click', () => {
-  if (usesMobilePanels()) { setFolderMenu(elements.folderMenu.hidden); return }
-  mailboxesVisible = !mailboxesVisible; persistSidebar(); renderPanels()
+  if (usesMobilePanels()) {
+    if (inbox) {
+      if (workPage?.active) switchMailbox(mailbox)
+      mobilePanel = 'messages'
+      renderPanels()
+    }
+    setFolderMenu(elements.folderMenu.hidden)
+    return
+  }
+  if (inbox && panels.agent && panels.messages && panels.reader && innerWidth < 1200) {
+    panels.agent = false
+    mailboxesVisible = true
+  } else mailboxesVisible = !mailboxesVisible
+  persistSidebar(); renderPanels()
 })
 function renderDensity(): void {
   document.documentElement.classList.toggle('dispatch-compact', compactMessages)
@@ -4484,7 +4661,7 @@ function renderDensity(): void {
   button.setAttribute('aria-pressed', String(compactMessages))
   button.setAttribute('aria-label', compactMessages ? 'Use comfortable message list' : 'Use compact message list')
 }
-app.querySelector('[data-density]')?.addEventListener('click', () => { compactMessages = !compactMessages; localStorage.setItem('dispatch.ui.density', compactMessages ? 'compact' : 'comfortable'); renderDensity() })
+app.querySelector('[data-density]')?.addEventListener('click', () => { compactMessages = !compactMessages; localStorage.setItem(densityKey, compactMessages ? 'compact' : 'comfortable'); renderDensity() })
 renderDensity()
 let gmailSyncRefresh: Promise<void> | undefined
 function refreshGmailSync(): Promise<void> {
@@ -4614,10 +4791,18 @@ document.addEventListener('visibilitychange', () => {
 elements.account.addEventListener('change', () => {
   clearSearchView()
   selectedAccountId = elements.account.value || undefined
+  if (inbox) inbox.heading(mailboxLabels[mailbox], selectedAccountId, Boolean(searchView || searchQuery))
   if(workPage?.active) { void openWork(workPage.mode); return }
   void loadConversations()
 })
 function switchMailbox(next: GmailMailbox): void {
+  if (inbox) {
+    inbox.filter = ''
+    panels.messages = true
+    panels.reader = true
+    if (usesMobilePanels()) mobilePanel = 'messages'
+    renderPanels()
+  }
   leaveWork()
   clearSearchView()
   mailbox = next
@@ -4713,7 +4898,7 @@ elements.draftSubject.addEventListener('input', () => {
   if (activeDraft?.id) autosaveDraft()
 })
 elements.draftAccount.addEventListener('input', () => { markDraftDirty(); autosaveDraft() })
-app.querySelector('[data-revise-draft]')?.addEventListener('click', () => { void reviseDraft().catch(draftError) })
+app.querySelector('[data-revise-draft]')?.addEventListener('click', () => { if (inbox) askCodex(); void reviseDraft().catch(draftError) })
 elements.readState.addEventListener('click', () => { void toggleReadState() })
 elements.send.addEventListener('click', () => { void sendPrompt() })
 elements.stop.addEventListener('click', () => { void stopCodexTurn() })
@@ -5035,6 +5220,11 @@ document.addEventListener('keydown', (event) => {
 })
 window.addEventListener('resize', renderPanels)
 window.addEventListener('keydown', (event) => {
+  if (inbox && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n' && !app.querySelector('dialog[open]')) {
+    event.preventDefault()
+    void openCompose()
+    return
+  }
   if (workPage?.active && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {event.preventDefault();return}
   if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
     event.preventDefault()
@@ -5191,7 +5381,7 @@ const workList=document.createElement('div');workList.className='dispatch-work-l
 const workDetail=document.createElement('div');workDetail.className='dispatch-work-detail';elements.readerPanel.append(workDetail)
 const workReturn=document.createElement('button');workReturn.className='btn btn-sm btn-ghost-primary work-source-return';workReturn.textContent='← Back to work';workReturn.hidden=true;elements.readerPanel.prepend(workReturn)
 workReturn.onclick=()=>{void openWork(workPage?.mode??'todos')}
-const relatedWork=document.createElement('div');relatedWork.className='work-related';relatedWork.hidden=true;elements.subject.closest('header')!.append(relatedWork)
+const relatedWork=document.createElement('div');relatedWork.className='work-related';relatedWork.hidden=true;(inbox ? elements.readerMenu : elements.subject.closest('header')!).append(relatedWork)
 workPage=new WorkPage(workList,workDetail,{
   account:()=>({id:selectedAccountId,email:accounts.find(a=>a.id===selectedAccountId)?.email}),
   context:context=>{selectCodexContext(context);void bindAndShowCodex(context)},
@@ -5212,9 +5402,10 @@ workPage=new WorkPage(workList,workDetail,{
   scopesChanged:renderCodexScopes,
 })
 for(const mode of ['ea','todos'] as const){
-  const label=mode==='ea'?'EA':'To-dos',icon=mode==='ea'?'sparkles':'list-check'
+  const label=mode==='ea'?'EA':'To-dos',icon=mode==='ea'?(inbox?'sunrise':'sparkles'):'list-check'
   const button=document.createElement('button');button.type='button';button.className='nav-link';button.dataset.workNav=mode;button.innerHTML=`<i class="ti ti-${icon}" aria-hidden="true"></i><span>${label}</span>`;button.onclick=()=>{void openWork(mode)}
-  app.querySelector('.dispatch-rail')!.insertBefore(button,app.querySelector('.dispatch-rail [data-mailbox="inbox"]'))
+  if (inbox) app.querySelector('.inbox-apps [data-bottom]')!.before(button)
+  else app.querySelector('.dispatch-rail')!.insertBefore(button,app.querySelector('.dispatch-rail [data-mailbox="inbox"]'))
   const menu=button.cloneNode(true) as HTMLButtonElement;menu.className='dropdown-item';menu.onclick=()=>{setFolderMenu(false);void openWork(mode)};elements.folderMenu.prepend(menu)
 }
 async function openWork(mode:'ea'|'todos',contact?:string,account?:string):Promise<void>{
@@ -5246,6 +5437,7 @@ async function openWorkSource(source:WorkSource):Promise<void>{
     return
   }
   const conversation=await api.readConversation(source.threadId,source.accountId,false,'inbox')
+  if (inbox) inbox.filter = ''
   leaveWork();mailbox='inbox';renderMailbox()
   if(!conversations.some(c=>c.id===conversation.id))conversations.unshift(conversation)
   conversationCache.set(conversationCacheKey(conversation),Promise.resolve(conversation))

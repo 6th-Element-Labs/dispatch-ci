@@ -226,9 +226,4 @@ that exact marker and the original MIME Content-ID during uncertain-create
 recovery. Known argument-binding rejection retires the unaccepted create intent;
 uncertain writes still require finding their existing draft before any retry.
 
-The direct App Server MCP route currently does not resolve the modern connector's
-`openai/fileParams` paths into hosted upload objects. New file attachments and
-attachment changes on existing drafts therefore fail explicitly before a provider
-write on this route. Body/header edits retain unchanged files. Legacy MIME
-connectors retain their existing attachment behavior. No file is silently omitted,
-no replacement draft is fabricated, and no failed send is automatically replayed.
+For modern Gmail attachments the agent service uploads file bytes using Codex authorization and passes the connector its required file objects. Mail verifies replacement drafts, preserves reply identity and checks file hashes before retiring the previous draft. Unsupported inline Content-ID changes fail before writing. Connector compatibility checks run before writes and during runtime updates. Uncertain sends are never retried automatically.
