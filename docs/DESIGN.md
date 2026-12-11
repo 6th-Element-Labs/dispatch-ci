@@ -60,6 +60,14 @@ Open `http://127.0.0.1:8414`. The development-only Vite proxy uses the installed
 
 Normal builds and automated tests keep the existing direct service addresses. Opening the local preview does not change the installed app.
 
+### Inbox layout trial
+
+Use [the inbox trial](http://127.0.0.1:8414/?layout=inbox) to try the redesigned main window. The plain [local URL](http://127.0.0.1:8414/) opens the existing layout. Both use the running Dispatch services, including the work service on port 8413. Keep the installed app open. Mail actions in this browser affect the connected accounts.
+
+The top row filters by account. The sidebar button toggles folders. On narrow desktop windows Codex takes the folder column's space. Close Codex to restore the folders. The button beside the list title changes row density. Use **C** to compose when the browser reserves **⌘N**.
+
+Stars and the three colored labels are stored in this browser under the account and thread ID. They do not change Gmail. Starred, label and attachment views filter the current mailbox. Use **Find more in this mailbox** to continue through the index. The subject area and the menu retain printing, thread attachments and cross-thread work. In the reader, **Suggest replies** asks Codex for text in chat. The top Send button uses the regular Dispatch outbox. Separate pop-out windows retain their existing layout.
+
 ## Web pages
 
 Mail links must never replace the workbench. A separate web window has permanent Dispatch-owned navigation, a readable current host and an explicit Return to Mail action. The website cannot draw over or remove these controls. Standard window close and keyboard commands work. Returning preserves the selected email and any unsaved draft; it does not reload mail. Use a real child webview for websites, because many sites reject iframe embedding.

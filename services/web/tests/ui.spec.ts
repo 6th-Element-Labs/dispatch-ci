@@ -4944,3 +4944,155 @@ test('prefetch follows the selected email so next-message navigation stays warm 
   await expect.poll(() => ['n5', 'n6', 'n7'].every(thread => reads.includes(thread))).toBe(true)
   expect(reads).not.toContain('n10')
 })
+
+test.describe('local inbox layout', () => {
+  const route = '/?layout=inbox'
+  const rows = [
+    { ...conversations[0]!, id: 'gmail:work:t1', accountId: 'work', accountLabel: 'me@work.example', hasAttachment: true, messageCount: 2 },
+    { ...conversations[1]!, id: 'gmail:home:t2', accountId: 'home', accountLabel: 'me@home.example', hasAttachment: false },
+  ]
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 740 })
+    await page.route(/8411\/v1\/accounts$/, r => r.fulfill({ json: { accounts: rows.map(row => ({
+      id: row.accountId, email: row.accountLabel, name: row.accountId, connectorId: 'gmail',
+    })) } }))
+    await page.route(/8411\/v1\/mailboxes\/counts/, r => r.fulfill({ json: {
+      counts: { inbox: r.request().url().includes('account=home') ? 0 : 1, drafts: 0, spam: 0 },
+    } }))
+    await page.route(/8411\/v1\/conversations\?/, r => {
+      const account = new URL(r.request().url()).searchParams.get('account')
+      const conversations = rows.filter(row => !account || row.accountId === account)
+      return r.fulfill({ json: { source: 'gmail', conversations, nextCursor: null, total: conversations.length } })
+    })
+    await page.route(/8411\/v1\/conversations\/t/, r => {
+      const row = rows.find(item => r.request().url().includes('/' + item.threadId))!
+      const message = { ...row, id: row.latestMessageId, source: 'gmail', body: { kind: 'plain-text', content: 'Current thread ' + row.threadId },
+        attachments: row.hasAttachment ? [{ id: 'a1', name: 'offer.pdf', sizeLabel: '120 KB', mediaType: 'application/pdf' }] : [] }
+      const older = { ...message, id: 'older', receivedAt: '2025-01-01T00:00:00Z', attachments: [] }
+      return r.fulfill({ json: { conversation: { ...row, source: 'gmail', messages: row.messageCount > 1 ? [older, message] : [message] } } })
+    })
+  })
+
+  test('shows account counts and keeps organization local to the correct mailbox', async ({ page }) => {
+    await page.goto(route)
+    await expect(page.locator('[data-inbox-subtitle]')).toHaveText('2 accounts · 1 unread')
+    await expect(page.locator('.inbox-chips [data-scope=work] small')).toHaveText('1')
+    await expect(page.locator('[data-body]')).toContainText('Current thread t1')
+    await expect(page.locator('.dispatch-agent')).toBeHidden()
+    await page.locator('[data-star]').click()
+    await page.getByRole('button', { name: 'Labels', exact: true }).click()
+    await page.locator('[data-label=Finance]').click()
+    await page.keyboard.press('Escape')
+    await page.locator('[data-organize=Finance]').click()
+    await expect(page.locator('[data-conversation-id]')).toHaveCount(1)
+    await page.locator('.inbox-chips [data-scope=home]').click()
+    await expect(page.locator('[data-conversation-id]')).toHaveCount(0)
+    await expect(page.locator('[data-reader]')).toBeHidden()
+    await page.locator('.dispatch-rail [data-mailbox=inbox]').click()
+    await expect(page.locator('[data-body]')).toContainText('Current thread t2')
+    await expect(page.locator('[data-star]')).toHaveAttribute('aria-pressed','false')
+    await page.locator('.inbox-chips [data-scope=""]').click()
+    await page.locator('[data-organize=Starred]').click()
+    await expect(page.locator('[data-conversation-id]')).toHaveCount(1)
+    await expect(page.locator('[data-body]')).toContainText('Current thread t1')
+    await page.locator('[data-star]').click()
+    await expect(page.locator('[data-conversation-id]')).toHaveCount(0)
+  })
+
+  test('keeps one editor with Send at the top and resumes the same reply', async ({ page }) => {
+    await page.goto(route)
+    await page.locator('.inbox-earlier summary').click()
+    await page.locator('[data-message-id=older]').click()
+    await expect(page.locator('[data-message-id=older] .dispatch-thread-content')).toBeVisible()
+    await page.locator('[data-thread-files-toggle]').click()
+    await expect(page.locator('[data-thread-files]')).toBeVisible()
+    await page.locator('.dispatch-thread-file-source').click()
+    await expect(page.locator('[data-thread-files-toggle]')).toBeVisible()
+    await page.locator('[data-reply]').click()
+    const editor = page.locator('[data-draft-body]')
+    await expect(editor).toBeVisible()
+    await expect(page.locator('[data-body]')).toBeHidden()
+    await expect(page.locator('[data-send-draft]')).toBeVisible()
+    expect((await page.locator('[data-send-draft]').boundingBox())!.y).toBeLessThan(110)
+    await editor.pressSequentially('Test text')
+    await page.locator('[data-collapse-draft]').click()
+    await expect(editor).toBeHidden()
+    await expect(page.locator('[data-body]')).toBeVisible()
+    await page.locator('[data-collapse-draft]').click()
+    await expect(editor).toContainText('Test text')
+    await expect(page.locator('[data-draft-account]')).toHaveValue('work')
+  })
+
+  test('keeps quick prompts per conversation and suggests replies in the active Codex context', async ({ page }) => {
+    await stubAgent(page)
+    const posts: Array<{ text: string; mailContext: { threadId: string } }> = []
+    await page.route(/8412\/v1\/threads\/.+\/turns$/, r => {
+      posts.push(r.request().postDataJSON())
+      return r.fulfill({ json: {} })
+    })
+    await page.goto(route)
+    const prompt = page.locator('[data-quick]')
+    // The fixture closes its SSE response after returning history.
+    await expect(page.locator('[data-agent-stream]')).toContainText('t1')
+    await prompt.fill('Keep me on the first thread')
+    await page.locator('[data-conversation-id="gmail:home:t2"]').click()
+    await expect(prompt).toHaveValue('')
+    await expect(page.locator('[data-agent-stream]')).toContainText('t2')
+    await page.locator('[data-suggest]').click()
+    await expect(page.locator('.dispatch-agent')).toBeVisible()
+    await expect(page.locator('.dispatch-rail')).toBeHidden()
+    await expect.poll(() => posts.length).toBe(1)
+    expect(posts[0]!.text).toContain('Do not create a draft or send')
+    expect(posts[0]!.mailContext.threadId).toBe('t2')
+    await page.getByRole('button', { name: 'Close Codex' }).click()
+    await page.locator('[data-conversation-id="gmail:work:t1"]').click()
+    await expect(prompt).toHaveValue('Keep me on the first thread')
+    await expect(page.locator('[data-agent-stream]')).toContainText('t1')
+    await prompt.press('Enter')
+    await expect.poll(() => posts.length).toBe(2)
+    expect(posts[1]!.mailContext.threadId).toBe('t1')
+  })
+
+  test('submits the latest reply and file exactly once through the existing outbox', async ({ page }) => {
+    const requests: Array<Record<string,unknown>> = []
+    await page.route(/8411\/v1\/draft-sends$/, async r => {
+      if (r.request().method() === 'GET') return r.fulfill({ json: { sends: [] } })
+      requests.push(r.request().postDataJSON())
+      await r.fulfill({ status: 202, json: { receipt: { id: 'test-send', accountId: 'work', status: 'accepted' } } })
+    })
+    await page.goto(route)
+    await expect(page.locator('[data-body]')).toContainText('Current thread t1')
+    await page.locator('[data-reply]').click()
+    await expect(page.locator('[data-recovery-status]')).toContainText('Saved')
+    await page.locator('[data-draft-files]').setInputFiles({ name: 'proof.txt', mimeType: 'text/plain', buffer: Buffer.from('Test content') })
+    await expect(page.locator('[data-draft-attachments]')).toContainText('proof.txt')
+    await page.locator('[data-draft-body]').fill('Latest reply')
+    await page.locator('[data-send-draft]').click()
+    await expect(page.locator('[data-draft]')).toBeHidden()
+    await expect.poll(() => requests.length).toBe(1)
+    expect(requests[0]).toMatchObject({
+      accountId: 'work', messageId: 'm1', to: 'ana@example.com', bodyMarkdown: 'Latest reply\n\n> Current thread t1',
+      attachments: [expect.objectContaining({ name: 'proof.txt' })],
+    })
+  })
+
+  test('resizes the reader, restores folders and uses a single panel on small screens', async ({ page }) => {
+    await page.goto(route)
+    await expect(page.locator('[data-body]')).toContainText('Current thread t1')
+    await page.locator('[data-panel=agent]').click()
+    for (const width of [1440, 1024, 850]) {
+      await page.setViewportSize({ width, height: 730 })
+      await expect(page.locator('.dispatch-agent')).toBeInViewport({ratio: 0.99})
+      await expect(page.locator('[data-reader-more]')).toBeInViewport()
+    }
+    await page.locator('[data-panel=agent]').click()
+    await expect(page.locator('.dispatch-rail')).toBeVisible()
+    await page.locator('[data-appearance]').click()
+    await expect(page.locator('html')).toHaveAttribute('data-bs-theme','dark')
+    await page.setViewportSize({ width: 390, height: 720 })
+    await page.locator('[data-conversation-id]').first().click()
+    await expect(page.locator('[data-mobile-back]')).toBeVisible()
+    await page.locator('[data-mobile-back]').click()
+    await expect(page.locator('.dispatch-messages')).toBeVisible()
+  })
+})
