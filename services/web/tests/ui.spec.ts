@@ -268,7 +268,7 @@ test('captures the public synthetic-mail screenshot', async ({ page }) => {
       body: { kind: 'plain-text', content: 'Hi Alex,\n\nYour berth is confirmed for September 4. Please call the marina office when you reach the harbour entrance. We will meet you at the pontoon.\n\nSee you soon,\nAna' },
     }],
   } } }))
-  await page.setViewportSize({ width: 1280, height: 820 })
+  await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.locator('[data-body]')).toContainText('Your berth is confirmed')
   await expect(page.locator('[data-inbox-subtitle]')).toContainText('1 unread')
