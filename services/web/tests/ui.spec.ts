@@ -2690,16 +2690,19 @@ test('a narrow reader keeps every toolbar action inside the pane', async ({ page
 test('a wide HTML email scrolls inside its card instead of being clipped', async ({ page }) => {
   await page.route(/http:\/\/127\.0\.0\.1:8411\/v1\/conversations\/t2/, (route) => {
     if (route.request().url().includes('/actions') || route.request().url().includes('/read-state')) return route.fallback()
-    const wide = '<table style="width:1400px"><tr><td style="width:1400px;white-space:nowrap">Our records show that a payment for your subscription was not completed and this sentence keeps going well past the pane.</td></tr></table>'
+    // A table can shrink to fit the reader. Give the cell a fixed minimum independent of the runner's font metrics.
+    const wide = '<table><tr><td style="min-width:1400px">Wide subscription statement</td></tr></table>'
     return route.fulfill({ json: { conversation: { ...conversations[1]!, source: 'demo', messages: [{ ...messages[1]!, source: 'demo', body: { kind: 'sanitized-html', content: wide }, attachments: [] }] } } })
   })
   await page.goto('/')
   await page.locator('[data-conversation-id="demo:t2"]').click()
-  const content = page.locator('.dispatch-thread-content').first()
+  const content = page.locator('.dispatch-thread-content').filter({ hasText: 'Wide subscription statement' })
   await expect(content).toBeVisible()
   const metrics = await content.evaluate((node) => ({ scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, overflowX: getComputedStyle(node).overflowX }))
   expect(metrics.overflowX).toBe('auto')
   expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth)
+  await content.evaluate(node => { node.scrollLeft = 100 })
+  await expect.poll(() => content.evaluate(node => node.scrollLeft)).toBeGreaterThan(0)
   const reader = await page.locator('.dispatch-reader').evaluate((node) => ({ scrollWidth: node.scrollWidth, clientWidth: node.clientWidth }))
   expect(reader.scrollWidth).toBeLessThanOrEqual(reader.clientWidth + 1)
 })
